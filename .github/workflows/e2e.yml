@@ -12,6 +12,7 @@ on:
     branches: [main, figaro/main]
     paths:
       - "app/**"
+      - "frontend/**"
       - "requirements.txt"
       - "Dockerfile"
       - "docker-compose.e2e.yml"
@@ -23,6 +24,7 @@ on:
   pull_request:
     paths:
       - "app/**"
+      - "frontend/**"
       - "requirements.txt"
       - "Dockerfile"
       - "docker-compose.e2e.yml"

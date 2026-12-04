@@ -135,7 +135,9 @@ Tests create and drop tables on every run, so always point at a disposable datab
 The E2E workflow builds the candidate image once, then runs both the boot smoke
 and the routed queue-recovery contract, including when the other check fails.
 It runs for runtime, test and gate changes on PRs, and on pushes to `main` and
-the maintained `figaro/main` branch. To run only the recovery contract:
+the maintained `figaro/main` branch. Frontend source, manifest and lockfile
+changes also select this build and both native checks. To run only the
+recovery contract:
 
 ```bash
 bash scripts/queue_recovery_smoke.sh quickly-under-test:local
