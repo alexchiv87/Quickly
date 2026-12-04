@@ -132,6 +132,23 @@ pytest
 
 Tests create and drop tables on every run, so always point at a disposable database.
 
+The E2E workflow builds the candidate image once, then runs both the boot smoke
+and the routed queue-recovery contract, including when the other check fails.
+It runs for runtime, test and gate changes on PRs, and on pushes to `main` and
+the maintained `figaro/main` branch. To run only the recovery contract:
+
+```bash
+bash scripts/queue_recovery_smoke.sh quickly-under-test:local
+```
+
+This uses the image's Python dependencies and a frozen copy of the checkout's
+backend and tests against a disposable PostgreSQL 15 container. It does not
+start the application lifespan or scheduler, contact providers or expose ports.
+It refuses empty or skipped tests and removes its containers and source copy
+on exit. The boot smoke separately checks the built application's startup and
+authentication. A passing source contract alone does not prove the built image
+or an authenticated recovery request.
+
 ### Code Style
 
 - **Backend:** Follow PEP 8. Use type hints. Async functions for all database operations.
