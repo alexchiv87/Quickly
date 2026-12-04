@@ -63,7 +63,9 @@ docker run --rm -i --name "$APP" \
 	--entrypoint python "$IMAGE" -B - <<'PY'
 import unittest
 
-suite = unittest.defaultTestLoader.loadTestsFromName("tests.test_campaign_queue_recovery")
+suite = unittest.defaultTestLoader.loadTestsFromNames((
+    "tests.test_campaign_queue_recovery", "tests.test_ai_provider_availability",
+))
 result = unittest.TextTestRunner(verbosity=2).run(suite)
 if not result.testsRun or result.skipped:
     raise SystemExit("queue-recovery: an empty or skipped contract is not a passing gate")

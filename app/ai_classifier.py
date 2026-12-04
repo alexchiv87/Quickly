@@ -18,9 +18,10 @@ reply_classifier
 from __future__ import annotations
 
 import logging
-from typing import Literal
+from typing import Annotated, Literal
 
 from any_llm import LLMProvider, acompletion, alist_models
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,10 +49,33 @@ FEATURES: dict[str, dict] = {
 
 # ── Provider helpers ──────────────────────────────────────────────────────────
 
-def get_supported_providers() -> list[dict[str, str]]:
+class AvailableAIProvider(BaseModel):
+    value: str
+    label: str
+    status: Literal["available"] = "available"
+
+
+class UnavailableAIProvider(BaseModel):
+    value: str
+    label: str
+    status: Literal["unavailable"] = "unavailable"
+    reason: str
+
+
+AIProvider = Annotated[AvailableAIProvider | UnavailableAIProvider, Field(discriminator="status")]
+
+
+def provider_unavailable_reason(provider: str) -> str | None:
+    """Describe build limitations without changing saved provider selections."""
+    if provider.strip().lower() == "watsonx":
+        return "Watsonx is unavailable in this build. Choose another provider."
+    return None
+
+
+def get_supported_providers() -> list[AIProvider]:
     """Return a list of all supported AI providers, most popular first.
 
-    Each entry is ``{"value": "<enum_value>", "label": "<display_name>"}``.
+    Each entry retains its value/label and declares its build availability.
     Popular providers are pinned to the top; the rest follow alphabetically.
     """
     _LABELS: dict[str, str] = {
@@ -81,15 +105,16 @@ def get_supported_providers() -> list[dict[str, str]]:
     ]
 
     all_values = {p.value for p in LLMProvider}
-    result: list[dict[str, str]] = []
-
-    for v in _TOP:
-        if v in all_values:
-            result.append({"value": v, "label": _LABELS.get(v, v.title())})
-
-    remaining = sorted(all_values - {p["value"] for p in result})
-    for v in remaining:
-        result.append({"value": v, "label": _LABELS.get(v, v.title())})
+    ordered_values = [v for v in _TOP if v in all_values]
+    ordered_values.extend(sorted(all_values - set(ordered_values)))
+    result: list[AIProvider] = []
+    for v in ordered_values:
+        label = _LABELS.get(v, v.title())
+        reason = provider_unavailable_reason(v)
+        if reason is None:
+            result.append(AvailableAIProvider(value=v, label=label))
+        else:
+            result.append(UnavailableAIProvider(value=v, label=label, reason=reason))
 
     return result
 
@@ -100,6 +125,9 @@ async def get_models_for_provider(provider: str, api_key: str) -> list[dict[str,
     Returns a list of ``{"id": "...", "name": "..."}`` dicts.
     Raises on failure so the caller can return an appropriate error.
     """
+    reason = provider_unavailable_reason(provider)
+    if reason is not None:
+        raise ValueError(reason)
     models = await alist_models(provider, api_key=api_key)
     return [{"id": m.id, "name": getattr(m, "name", m.id) or m.id} for m in models]
 
@@ -128,6 +156,7 @@ async def is_feature_enabled(db: AsyncSession, feature_id: str) -> bool:
         and bool(settings.get("provider"))
         and bool(settings.get("model"))
         and bool(settings.get("api_key"))
+        and provider_unavailable_reason(settings.get("provider", "")) is None
     )
 
 
@@ -253,6 +282,11 @@ async def classify_reply(
     if not (enabled and provider and model and api_key):
         return None
 
+    reason = provider_unavailable_reason(provider)
+    if reason is not None:
+        log.warning("AI reply classification held: %s", reason)
+        return None
+
     # Build user message — prefer full thread context when available
     parts: list[str] = []
     if thread_messages:
@@ -345,6 +379,9 @@ async def verify_ai_key(
     Returns ``{"ok": True}`` on success or ``{"ok": False, "error": "..."}``
     on failure.
     """
+    reason = provider_unavailable_reason(provider)
+    if reason is not None:
+        return {"ok": False, "error": reason}
     try:
         response = await acompletion(
             model=model,
@@ -353,7 +390,6 @@ async def verify_ai_key(
             messages=[{"role": "user", "content": "Say 'Hello'"}],
         )
         text = response.choices[0].message.content.strip()
-        print(f"Verification response: {text}, provider={provider}, model={model}, api_key={api_key}")
         if text:
             return {"ok": True}
         return {"ok": False, "error": "Empty response from model"}

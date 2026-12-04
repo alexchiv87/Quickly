@@ -20,8 +20,23 @@ python -m venv .venv
 .venv\Scripts\activate          # Windows
 # source .venv/bin/activate     # macOS/Linux
 
-pip install -r requirements.txt
+pip install --require-hashes --only-binary=:all: -r requirements.txt
 ```
+
+`requirements.in` records the direct dependencies; `requirements.txt` is the
+complete SHA256 lock for Python 3.12 on Linux x86_64. Docker uses the same
+wheel-only, hash-checked installation. Regenerate deliberately with `uv pip
+compile`, `--python-version 3.12`, `--python-platform x86_64-unknown-linux-gnu`,
+`--no-build`, `--generate-hashes`, `--strip-extras`, and a reviewed
+`--exclude-newer` cutoff. The current lock used uv 0.11.24 and the cutoff
+`2026-11-27T21:00:00Z`. Other platforms require their own installability check.
+
+The SDK remains at 1.51.0 with all provider extras except Watsonx. Its IBM
+dependencies require source distributions under this target and cutoff.
+Watsonx stays visible as unavailable in AI settings; model lookup, verification,
+configuration changes and classification refuse it without calling the SDK.
+Existing settings remain readable, and an existing Watsonx feature can be
+disabled without rewriting its credentials. Choose another provider to use AI.
 
 ### 3. Set Up the Frontend
 
@@ -150,6 +165,11 @@ It refuses empty or skipped tests and removes its containers and source copy
 on exit. The boot smoke separately checks the built application's startup and
 authentication. A passing source contract alone does not prove the built image
 or an authenticated recovery request.
+
+The same native gate also runs `tests.test_ai_provider_availability` against a
+separate in-memory settings database, with provider calls stubbed. It checks
+unavailable-provider refusals, preservation and disabling of stored settings,
+and an available provider's save/verify/enable path without exposing its key.
 
 ### Code Style
 

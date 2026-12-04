@@ -40,7 +40,10 @@ from sqlalchemy import select
 from app.models import EmailLog, EmailOpen, Webhook, WEBHOOK_EVENT_TYPES, KnownIP
 from app.schemas import WebhookCreate, WebhookUpdate, WebhookResponse
 from app.webhooks import fire_webhook_event
-from app.ai_classifier import verify_ai_key, get_supported_providers, get_models_for_provider
+from app.ai_classifier import (
+    AIProvider, get_models_for_provider, get_supported_providers,
+    provider_unavailable_reason, verify_ai_key,
+)
 from app.tracking import register_pending_domain
 
 log = logging.getLogger("quickly.settings")
@@ -665,6 +668,10 @@ class _AiVerifyPayload(_BaseModel):
     api_key: str = ""
 
 
+class _AiProvidersResponse(_BaseModel):
+    providers: list[AIProvider]
+
+
 def _build_feature_response(feature_id: str, rows: dict[str, str]) -> dict:
     """Build the response dict for a single AI feature."""
     meta = _AI_FEATURES.get(feature_id, {})
@@ -703,9 +710,9 @@ async def get_all_ai_settings(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/ai/providers")
-async def list_ai_providers():
-    """Return all supported AI providers, most popular first."""
-    return {"providers": get_supported_providers()}
+async def list_ai_providers() -> _AiProvidersResponse:
+    """Return the provider catalogue with this build's availability."""
+    return _AiProvidersResponse(providers=get_supported_providers())
 
 
 @router.get("/ai/providers/{provider}/models")
@@ -721,6 +728,10 @@ async def list_ai_models(
     stored key for any feature that has that provider configured.
     """
     from app.models import AppSetting
+
+    reason = provider_unavailable_reason(provider)
+    if reason is not None:
+        return {"models": [], "error": reason}
 
     resolved_key = api_key.strip()
     if not resolved_key:
@@ -790,6 +801,10 @@ async def save_ai_feature_settings(
         or payload.provider.strip() != stored.get("provider", "")
         or payload.model.strip() != stored.get("model", "")
     )
+
+    reason = provider_unavailable_reason(payload.provider)
+    if reason is not None and (payload.enabled or creds_changed):
+        raise HTTPException(409, reason)
 
     currently_tested = stored.get("connection_tested", "false").lower() in ("true", "1", "yes")
 
