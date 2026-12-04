@@ -59,10 +59,12 @@ from app.schemas import (
 from app.lead_inbox_resolution import from_inbox_email_by_lead_campaign
 from app.routers.leads import _fetch_lead_interactions_batch
 from app.queue_logic import reserve_slots_for_new_leads_bulk
+from app.routers.campaign_queue_recovery import router as recovery_router
 
 log = logging.getLogger("quickly.routes")
 
 router = APIRouter(prefix="/api/campaigns", tags=["campaigns"])
+router.include_router(recovery_router)
 
 
 def _apply_campaign_lead_add_options(cl: CampaignLead, lead: Lead, entry: CampaignLeadAdd) -> None:
