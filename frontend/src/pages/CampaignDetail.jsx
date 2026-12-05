@@ -3407,7 +3407,7 @@ function SequencesTab({ sequences, campaignId, campaign, leads, refresh }) {
                   <div>
                     <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide block mb-2">Body</span>
                     {selectedSeq.is_html ? (
-                      <div className="border rounded-lg p-5 bg-white min-h-[200px]" dangerouslySetInnerHTML={{ __html: selectedSeq.body }} />
+                      <div className="border rounded-lg p-5 bg-white min-h-[200px]"><EmailContent html={selectedSeq.body} /></div>
                     ) : (
                       <pre className="border rounded-lg p-5 bg-gray-50 text-sm whitespace-pre-wrap font-sans text-gray-800 min-h-[200px]">{selectedSeq.body || '(empty)'}</pre>
                     )}
