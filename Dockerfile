@@ -4,10 +4,10 @@
 FROM node:22-slim AS frontend-builder
 WORKDIR /app/frontend
 
-# copy only package.json (NOT lockfile) — npm ci + lockfile is broken
-# for multi-platform builds due to npm bug #4828 with optional deps
-COPY frontend/package.json ./
-RUN npm install
+# install exactly the locked graph; lifecycle scripts stay off (esbuild ships
+# its binary through the optional platform packages, which the lock lists)
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --ignore-scripts
 
 # copy the rest of the frontend code and build
 COPY frontend/ .
