@@ -631,6 +631,11 @@ export default function Settings() {
   /* ── AI settings — per-feature helpers ── */
 
   const loadModelsForFeature = useCallback(async (featureId, provider, apiKey) => {
+    const option = aiProviders.find(p => p.value === provider);
+    if (option?.status === 'unavailable') {
+      setAiModels(prev => ({ ...prev, [featureId]: { models: [], loading: false, error: option.reason } }));
+      return;
+    }
     if (!provider || (!apiKey && !apiKey?.trim())) return;
     setAiModels(prev => ({ ...prev, [featureId]: { models: [], loading: true, error: '' } }));
     try {
@@ -644,7 +649,7 @@ export default function Settings() {
     } catch (e) {
       setAiModels(prev => ({ ...prev, [featureId]: { models: [], loading: false, error: e.message } }));
     }
-  }, []);
+  }, [aiProviders]);
 
   const saveAiFeature = async (featureId, overrides = {}) => {
     const f = { ...(aiFeatures[featureId] || {}), ...overrides };
@@ -1774,9 +1779,9 @@ export default function Settings() {
             const setProvSearch = (v) => setAiProviderSearch(prev => ({ ...prev, [fid]: v }));
             const setModSearch = (v) => setAiModelSearch(prev => ({ ...prev, [fid]: v }));
 
-            const selectedProviderLabel = feature.provider
-              ? (aiProviders.find(p => p.value === feature.provider)?.label || feature.provider)
-              : '';
+            const selectedProvider = aiProviders.find(p => p.value === feature.provider);
+            const providerUnavailable = selectedProvider?.status === 'unavailable';
+            const selectedProviderLabel = selectedProvider?.label || feature.provider || '';
 
             const filteredProviders = (provSearch || '').length > 0
               ? aiProviders.filter(p => p.label.toLowerCase().includes(provSearch.toLowerCase()) || p.value.toLowerCase().includes(provSearch.toLowerCase()))
@@ -1795,7 +1800,9 @@ export default function Settings() {
                   <div className="flex items-center gap-3 min-w-0">
                     <span className={`text-gray-400 transition-transform text-xs ${isOpen ? 'rotate-90' : ''}`}>▶</span>
                     <h3 className="text-sm font-semibold text-gray-800 dark:text-gray-100 truncate">{feature.label}</h3>
-                    {feature.enabled
+                    {providerUnavailable
+                      ? <span className="text-xs text-amber-700 dark:text-amber-300 shrink-0">Unavailable</span>
+                      : feature.enabled
                       ? <span className="text-[10px] bg-green-100 text-green-700 border border-green-200 rounded-full px-2 py-0.5 font-medium shrink-0">Enabled</span>
                       : <span className="text-[10px] bg-gray-100 text-gray-500 border rounded-full px-2 py-0.5 font-medium shrink-0">Disabled</span>
                     }
@@ -1808,6 +1815,8 @@ export default function Settings() {
                     <input
                       type="checkbox"
                       checked={feature.enabled}
+                      disabled={providerUnavailable && !feature.enabled}
+                      aria-describedby={providerUnavailable ? `${fid}-provider-unavailable` : undefined}
                       className="rounded"
                       onChange={e => {
                         const next = e.target.checked;
@@ -1826,6 +1835,12 @@ export default function Settings() {
                   </label>
                 </div>
 
+                {providerUnavailable && (
+                  <p id={`${fid}-provider-unavailable`} className="mt-3 text-sm text-gray-700 dark:text-gray-300" role="status">
+                    {selectedProvider.reason} Your saved settings are retained.
+                  </p>
+                )}
+
                 {/* ── Expanded body ── */}
                 <div className={`grid transition-[grid-template-rows] duration-200 ease-in-out ${isOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
                   <div className={`min-h-0 ${isOpen ? 'overflow-visible' : 'overflow-hidden'}`}>
@@ -1843,6 +1858,7 @@ export default function Settings() {
                           placeholder="Search providers…"
                           className="border rounded-lg px-3 py-2 text-sm bg-white dark:bg-gray-900 w-full focus:outline-none focus:ring-2 focus:ring-teal-300"
                           value={provSearch !== null ? provSearch : selectedProviderLabel}
+                          aria-describedby={providerUnavailable ? `${fid}-provider-unavailable` : undefined}
                           onChange={e => setProvSearch(e.target.value)}
                           onFocus={() => setProvSearch('')}
                           onBlur={() => setTimeout(() => setProvSearch(null), 200)}
@@ -1853,9 +1869,11 @@ export default function Settings() {
                               <button
                                 key={p.value}
                                 type="button"
-                                className={`block w-full text-left px-3 py-1.5 text-sm hover:bg-teal-50 dark:hover:bg-gray-800 ${p.value === feature.provider ? 'bg-teal-50 dark:bg-gray-800 font-medium' : ''}`}
-                                onMouseDown={e => {
-                                  e.preventDefault();
+                                disabled={p.status === 'unavailable'}
+                                className={`block w-full text-left px-3 py-1.5 text-sm hover:bg-teal-50 dark:hover:bg-gray-800 disabled:cursor-not-allowed disabled:text-gray-500 ${p.value === feature.provider ? 'bg-teal-50 dark:bg-gray-800 font-medium' : ''}`}
+                                onMouseDown={e => e.preventDefault()}
+                                onClick={() => {
+                                  if (p.status === 'unavailable') return;
                                   setFeature({ provider: p.value, model: '', connection_tested: false });
                                   setProvSearch(null);
                                   setModSearch('');
@@ -1863,6 +1881,9 @@ export default function Settings() {
                               >
                                 {p.label}
                                 <span className="text-[10px] text-gray-400 ml-2">{p.value}</span>
+                                {p.status === 'unavailable' && (
+                                  <span className="block text-xs">{p.reason}</span>
+                                )}
                               </button>
                             ))}
                           </div>
@@ -1877,6 +1898,7 @@ export default function Settings() {
                       </label>
                       <input
                         type="password"
+                        disabled={providerUnavailable}
                         placeholder={feature.api_key_set ? `Saved key: ${feature.api_key_masked}` : 'Enter your API key'}
                         className="block w-full border rounded-lg p-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-300"
                         value={feature.api_key || ''}
@@ -1906,6 +1928,7 @@ export default function Settings() {
                           placeholder={fm.loading ? 'Loading models…' : 'Search or type model name…'}
                           className="block w-full border rounded-lg p-2 text-sm bg-white dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-teal-300"
                           value={modSearch !== '' ? modSearch : (feature.model || '')}
+                          disabled={providerUnavailable}
                           onChange={e => {
                             setModSearch(e.target.value);
                             setFeature({ model: e.target.value, connection_tested: false });
@@ -1957,17 +1980,17 @@ export default function Settings() {
                         variant={feature.connection_tested ? 'success' : 'outline'}
                         className={feature.connection_tested ? 'bg-green-600 text-white border-green-600 hover:bg-green-700' : ''}
                         onClick={() => verifyAiFeature(fid)}
-                        disabled={verifying}
+                        disabled={verifying || providerUnavailable}
                       >
                         {verifying ? 'Testing…' : feature.connection_tested ? '✓ Connection Tested' : 'Test Connection'}
                       </Button>
-                      <Button size="sm" onClick={() => saveAiFeature(fid)}>Save</Button>
+                      <Button size="sm" disabled={providerUnavailable} onClick={() => saveAiFeature(fid)}>Save</Button>
                       {verifyResult && !verifyResult.ok && (
                         <span className="text-sm font-medium text-red-500">
                           ✗ {verifyResult.error}
                         </span>
                       )}
-                      {!feature.connection_tested && (
+                      {!feature.connection_tested && !providerUnavailable && (
                         <span className="text-xs text-amber-600">Test connection before enabling</span>
                       )}
                     </div>

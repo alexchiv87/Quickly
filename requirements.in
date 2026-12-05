@@ -1,0 +1,27 @@
+fastapi>=0.109
+uvicorn[standard]>=0.27
+sqlalchemy[asyncio]>=2.0
+jinja2>=3.1
+python-multipart>=0.0.9
+apscheduler>=3.10
+pydantic>=2.5
+pydantic-settings>=2.1
+python-dotenv>=1.0
+httpx>=0.24
+# Gmail API client libraries for OAuth2 and service access
+google-api-python-client>=2.0
+google-auth>=2.0
+google-auth-oauthlib>=0.8
+asyncpg>=0.27  # PostgreSQL async driver
+psycopg2-binary>=2.9  # sync PostgreSQL driver required by APScheduler SQLAlchemyJobStore
+aiosqlite>=0.19  # required for test fallback to SQLite
+# Microsoft Office 365 / Outlook OAuth2 via MSAL
+msal>=1.24
+any-llm-sdk[anthropic,atlascloud,azure,azureanthropic,azureopenai,bedrock,cascadia,cerebras,cohere,dashscope,databricks,deepinfra,deepseek,edenai,fireworks,gemini,github,gmi,groq,huggingface,inception,kenari,liner,llama,llamacpp,llamafile,lmstudio,meta,minimax,mistral,moonshot,mzai,nebius,neosantara,ollama,openai,openrouter,otari,perplexity,platform,portkey,qiniu,requesty,sagemaker,sambanova,telnyx,together,typesafe,vertexai,vertexaianthropic,vllm,voyage,xai,zai]==1.51.0  # unified LLM provider interface for AI classification
+# Authentication & security
+bcrypt>=4.0
+python-jose[cryptography]>=3.3
+cryptography>=41.0
+slowapi>=0.1.9
+dnspython>=2.8
+mcp>=1.2,<2  # v1 API (FastMCP); v2 renamed it to MCPServer

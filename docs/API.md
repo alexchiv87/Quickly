@@ -1459,9 +1459,40 @@ Sent email history for a campaign, including variant and interest status per row
 SMTP rows also expose `delivery_state` (`sending`, `sent`, or `ambiguous`) and
 `delivery_error`; an ambiguous row is held and is not retried automatically.
 
-### `POST /api/campaigns/{id}/recalculate-queue`
+### `GET /api/campaigns/{id}/queue-recovery`
 
-Recalculate queue for a specific campaign after sequence or setting changes.
+Read a consistent recovery preview for a paused campaign whose queue is empty.
+Returns `state_sha256` and `campaign_lead_ids` in enrollment order. The digest
+binds campaign copy, eligibility, sender settings, relevant receipts and the
+existing queue. It exposes no recipient data or account credentials. This
+endpoint schedules nothing and does not resume the campaign.
+
+### `POST /api/campaigns/{id}/queue-recovery`
+
+Resume only the previewed eligible enrollments using the existing scoped
+scheduler, preserving every other queue row. Requires PostgreSQL, standard
+sequences without variants, ready inboxes with jitter disabled, one to one
+hundred eligible enrollments, and no existing campaign queue or unresolved
+delivery attempt. Ordinary campaign PATCH and global recalculation retain
+their existing behavior.
+
+**Body:** the preview's exact `state_sha256` and `campaign_lead_ids`, plus
+`dispatch_not_before` as an offset-aware ISO timestamp at least fifteen minutes
+in the future. This is an acceptance deadline lower bound, not a schedule
+override: if native scheduling produces an earlier slot the transaction refuses.
+
+**Response:** `{ "slots": [{ "campaign_lead_id": 1, "inbox_id": 1,
+"sequence_index": 1, "scheduled_at": "2026-12-08T09:00:00Z" }] }`.
+Perform independent queue/copy/readiness acceptance before this window closes.
+
+The pause change and queue reservation commit in one transaction. Native
+PostgreSQL table locks refuse existing scheduling readers/writers and prevent
+other transactions from observing partial recovery. A busy scheduler, changed
+preview/order, incomplete reservation or conflicting queue returns `409` and
+rolls back. Malformed input or an insufficient acceptance window returns `422`.
+There is no global fallback. After a timeout or unknown response, read the
+campaign and actual queue; never replay an uncertain resume. A campaign already
+resumed refuses recovery rather than rewriting its queue.
 
 ### `GET /api/campaigns/{id}/analytics/steps`
 
