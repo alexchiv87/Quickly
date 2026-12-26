@@ -15,6 +15,7 @@ from app.models import (
     Inbox,
     Lead,
     LeadReply,
+    QueueSlot,
     Sequence,
     SmtpAccount,
     SmtpMessage,
@@ -722,6 +723,127 @@ async def test_smtp_reply_detection(session):
     )
     assert created2 is False
     assert row2.message_id == row.message_id
+
+
+def _inbound(headers: dict[str, str], body: str = "Thank you for your message.") -> bytes:
+    msg = EmailMessage()
+    msg["From"] = "lead@example.com"
+    msg["To"] = "me@mydomain.com"
+    for name, value in headers.items():
+        msg[name] = value
+    msg.set_content(body)
+    return msg.as_bytes()
+
+
+@pytest.mark.parametrize(
+    ("headers", "automatic"),
+    [
+        ({"Subject": "Re: Hello"}, False),
+        ({"Subject": "Re: Hello", "Auto-Submitted": "no"}, False),
+        ({"Subject": "Re: Hello", "Auto-Submitted": "auto-replied (vacation)"}, True),
+        ({"Subject": "Thanks", "X-Autoreply": "yes", "Precedence": "bulk"}, True),
+        ({"Subject": "Automatic reply: Hello", "Auto-Submitted": "auto-generated"}, True),
+        ({"Subject": "Hello", "Auto-Submitted": "auto-generated", "X-MS-Exchange-Inbox-Rules-Loop": "a@b.example"}, True),
+        # A helpdesk agent's own answer carries these two headers as well.
+        ({"Subject": "Re: Hello", "Auto-Submitted": "auto-generated", "X-Auto-Response-Suppress": "All"}, False),
+        ({"Subject": "Re: Hello", "Precedence": "bulk"}, False),
+    ],
+)
+def test_automatic_reply_is_read_from_headers(headers, automatic):
+    assert parse_imap_message(_inbound(headers))["automatic"] is automatic
+
+
+def _delivery_report(action: str, status: str, sender: str) -> bytes:
+    return "\r\n".join([
+        f"From: {sender}",
+        "To: me@mydomain.com",
+        "Subject: Undeliverable: Hello",
+        "Message-ID: <report@mail.example.com>",
+        "Auto-Submitted: auto-replied",
+        "MIME-Version: 1.0",
+        'Content-Type: multipart/report; report-type=delivery-status; boundary="b"',
+        "",
+        "--b",
+        "Content-Type: text/plain",
+        "",
+        "Your message could not be delivered.",
+        "--b",
+        "Content-Type: message/delivery-status",
+        "",
+        "Reporting-MTA: dns; mail.example.com",
+        "",
+        "Final-Recipient: rfc822; Lead@Example.com",
+        f"Action: {action}",
+        f"Status: {status}",
+        "",
+        "--b--",
+        "",
+    ]).encode()
+
+
+async def _contacted_lead(session, *, with_slot: bool = False):
+    inbox = Inbox(email="me@mydomain.com", provider="smtp")
+    lead = Lead(email="lead@example.com", name="Lead")
+    campaign = Campaign(name="C", sending_days=[0, 1, 2, 3, 4])
+    session.add_all([inbox, lead, campaign])
+    await session.flush()
+    enrolled = CampaignLead(campaign_id=campaign.id, lead_id=lead.id, enrollment_status="contacted")
+    root = make_msgid()
+    session.add_all([
+        enrolled,
+        CampaignInbox(campaign_id=campaign.id, inbox_id=inbox.id, position=0),
+        EmailLog(lead_id=lead.id, campaign_id=campaign.id, inbox_id=inbox.id, sequence_index=0,
+                 subject="Hello", message_id=root, thread_id=root),
+    ])
+    await session.flush()
+    if with_slot:
+        session.add(QueueSlot(campaign_lead_id=enrolled.id, inbox_id=inbox.id, sequence_index=1,
+                              scheduled_date=datetime.utcnow(), position_in_day=1))
+        await session.flush()
+    return inbox, enrolled, root
+
+
+async def _receive(session, inbox, root, raw: bytes, key: str) -> None:
+    from app import unibox as unibox_mod
+
+    await unibox_mod._process_smtp_inbound_message(
+        session, inbox=inbox, parsed=parse_imap_message(raw), message_pk=key, thread_key=root)
+
+
+async def _count(session, model) -> int:
+    from sqlalchemy import func, select
+
+    return (await session.execute(select(func.count()).select_from(model))).scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_automatic_reply_keeps_follow_ups_until_a_person_answers(session):
+    inbox, enrolled, root = await _contacted_lead(session, with_slot=True)
+
+    await _receive(session, inbox, root, _inbound({"Subject": "Hello", "Auto-Submitted": "auto-replied"}), "1:1")
+    assert (await _count(session, LeadReply), await _count(session, QueueSlot)) == (0, 1)
+    assert enrolled.interest_status == "auto_reply"
+
+    await _receive(session, inbox, root, _inbound({"Subject": "Re: Hello"}, "Yes, tell me more"), "1:2")
+    assert (await _count(session, LeadReply), await _count(session, QueueSlot)) == (1, 0)
+    assert enrolled.interest_status is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "status", "sender", "outcome"),
+    [
+        ("failed", "5.7.133", "postmaster@example.com", "bounced"),
+        ("failed", "5.2.1", "MicrosoftExchange329e71ec88ae4615bbc36ab6ce41109e@example.com", "bounced"),
+        ("delayed", "4.4.7", "mailer-daemon@example.com", "contacted"),
+    ],
+)
+async def test_delivery_report_decides_the_bounce(session, action, status, sender, outcome):
+    inbox, enrolled, root = await _contacted_lead(session)
+    await _receive(session, inbox, root, _delivery_report(action, status, sender), "1:1")
+    await session.refresh(enrolled)
+    assert enrolled.enrollment_status == outcome
+    assert await _count(session, LeadReply) == 0
 
 
 @pytest.mark.asyncio

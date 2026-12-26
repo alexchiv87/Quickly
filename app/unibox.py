@@ -276,7 +276,7 @@ _QUOTE_START_RE = re.compile(
 
 # ── NDR / bounce-detection patterns ──────────────────────────────────────────
 # Senders that indicate an automated delivery failure notification.
-_MAILER_DAEMON_RE = re.compile(r"^(mailer-daemon|postmaster)@", re.IGNORECASE)
+_MAILER_DAEMON_RE = re.compile(r"^(mailer-daemon|postmaster|microsoftexchange[0-9a-f]+)@", re.IGNORECASE)
 # Subjects that strongly suggest an NDR.
 _BOUNCE_SUBJECT_RE = re.compile(
     r"(delivery.*(failed|failure|status|notification|problem)"
@@ -296,7 +296,7 @@ _X_FAILED_RE = re.compile(r"X-Failed-Recipients\s*:\s*([^\r\n,]+)", re.IGNORECAS
 # Generic email-address pattern (used as fallback near 5xx codes).
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 # Permanent SMTP error (5xx).
-_SMTP_5XX_RE = re.compile(r"\b5[0-9]{2}\b|\b5\.[0-9]\.[0-9]\b")
+_SMTP_5XX_RE = re.compile(r"\b5[0-9]{2}\b|\b5\.[0-9]{1,3}\.[0-9]{1,3}\b")
 
 
 def _extract_bounced_recipient(body_plain: str, body_html: str, snippet: str = "") -> str | None:
@@ -1592,6 +1592,23 @@ def _fetch_smtp_new_messages(
             pass
 
 
+async def _record_automatic_reply(db: AsyncSession, lead_id: int, campaign_ids: list[int]) -> None:
+    """Mark a machine's answer without a LeadReply, so the follow-ups still go out."""
+    for camp_id in campaign_ids:
+        replied = await db.execute(
+            select(LeadReply.id).where(LeadReply.lead_id == lead_id, LeadReply.campaign_id == camp_id).limit(1)
+        )
+        if replied.scalar_one_or_none() is not None:
+            continue
+        enrolled = await db.execute(
+            select(CampaignLead).where(CampaignLead.lead_id == lead_id, CampaignLead.campaign_id == camp_id)
+        )
+        row = enrolled.scalar_one_or_none()
+        if row is not None and row.interest_status is None:
+            row.interest_status = "auto_reply"
+    await db.flush()
+
+
 async def _process_smtp_inbound_message(
     db: AsyncSession,
     *,
@@ -1660,12 +1677,17 @@ async def _process_smtp_inbound_message(
     subject_hdr = parsed.get("subject", "") or ""
 
     # ---------- NDR / bounce detection ----------
-    if _MAILER_DAEMON_RE.match(from_addr):
-        if not subject_hdr or _BOUNCE_SUBJECT_RE.search(subject_hdr):
-            bounced_addr = _extract_bounced_recipient(
-                parsed.get("body_plain", ""), parsed.get("body_html", ""), parsed.get("snippet", "")
-            )
-            if bounced_addr:
+    # A delivery report names the failed address itself; guess from the text only without one.
+    reported = parsed.get("failed_recipients")
+    if reported is not None or _MAILER_DAEMON_RE.match(from_addr):
+        if reported is not None or not subject_hdr or _BOUNCE_SUBJECT_RE.search(subject_hdr):
+            bounced_addrs = reported
+            if bounced_addrs is None:
+                guessed = _extract_bounced_recipient(
+                    parsed.get("body_plain", ""), parsed.get("body_html", ""), parsed.get("snippet", "")
+                )
+                bounced_addrs = [guessed] if guessed else []
+            for bounced_addr in bounced_addrs:
                 b_lead_res = await db.execute(select(Lead).where(func.lower(Lead.email) == bounced_addr))
                 b_lead = b_lead_res.scalar_one_or_none()
                 if b_lead is not None:
@@ -1723,6 +1745,7 @@ async def _process_smtp_inbound_message(
             if lead is not None:
                 campaign_ids_from_thread_only = [cid]
 
+    automatic = bool(parsed.get("automatic"))
     if lead is not None:
         thread_res = await db.execute(
             select(SmtpThread).where(
@@ -1733,7 +1756,8 @@ async def _process_smtp_inbound_message(
         thread_obj = thread_res.scalar_one_or_none()
         if thread_obj is not None:
             thread_obj.is_lead_thread = True
-            thread_obj.unread_lead_reply = True
+            if not automatic:
+                thread_obj.unread_lead_reply = True
 
         if campaign_ids_from_thread_only is not None:
             campaign_ids = list(campaign_ids_from_thread_only)
@@ -1750,6 +1774,10 @@ async def _process_smtp_inbound_message(
                     select(CampaignLead.campaign_id).where(CampaignLead.lead_id == lead.id)
                 )
                 campaign_ids = [r[0] for r in cl_res.all()]
+
+        if automatic:
+            await _record_automatic_reply(db, lead.id, campaign_ids)
+            return row, True, (inbox.id, thread_key)
 
         for camp_id in campaign_ids:
             existing_reply = await db.execute(
@@ -1769,6 +1797,8 @@ async def _process_smtp_inbound_message(
             _clt = cl_touch.scalar_one_or_none()
             if _clt is not None and _clt.enrollment_status == "active":
                 _clt.enrollment_status = "contacted"
+            if _clt is not None and _clt.interest_status == "auto_reply":
+                _clt.interest_status = None  # a person has answered since
 
         if campaign_ids:
             cl_ids_res = await db.execute(
