@@ -9,16 +9,20 @@ from __future__ import annotations
 
 import imaplib
 import logging
+import re
 import smtplib
 import socket
 import ssl
 from dataclasses import dataclass
 from datetime import datetime
 from email import policy as _email_policy
+from email.message import Message
 from email.parser import BytesParser
 from email.utils import getaddresses, parsedate_to_datetime
 
 log = logging.getLogger("quickly.smtp")
+
+_AUTOMATIC_SUBJECT_RE = re.compile(r"\s*(auto(matic)?[ -]?(reply|response)|out of (the )?office)\b", re.IGNORECASE)
 
 
 def _verified_ssl_context() -> ssl.SSLContext:
@@ -386,6 +390,59 @@ def test_account_connections(account, timeout: float = 15.0) -> tuple[SmtpTestRe
     return test_smtp_connection(account, timeout=timeout), test_imap_connection(account, timeout=timeout)
 
 
+def is_automatic_message(msg: Message) -> bool:
+    """True when the headers show a machine answered (vacation notice, receipt).
+
+    Helpdesks also stamp ``auto-generated`` on letters their agents write, so that
+    value alone is not enough: a wrong "automatic" would keep mailing a person who
+    has answered. It counts only with Exchange's rule marker or a matching subject.
+    """
+    submitted = str(msg.get("Auto-Submitted", "") or "").strip().lower()
+    if submitted.startswith("auto-replied"):
+        return True
+    if str(msg.get("Precedence", "") or "").strip().lower() in ("auto_reply", "auto-reply"):
+        return True
+    for name in ("X-Autoreply", "X-Autorespond"):
+        value = str(msg.get(name, "") or "").strip().lower()
+        if value and value not in ("no", "false", "0"):
+            return True
+    if submitted.startswith("auto-generated"):
+        return bool(
+            msg.get("X-MS-Exchange-Inbox-Rules-Loop")
+            or _AUTOMATIC_SUBJECT_RE.match(str(msg.get("Subject", "") or ""))
+        )
+    return False
+
+
+def failed_recipients(msg: Message) -> list[str] | None:
+    """Addresses a delivery report (RFC 3464) says will never be delivered.
+
+    ``None`` means the message is not a delivery report. A report about a delay or
+    a temporary (4.x.x) failure gives an empty list: the server is still trying.
+    """
+    if msg.get_content_type() != "multipart/report":
+        return None
+    blocks = [
+        block
+        for part in msg.walk()
+        if part.get_content_type() == "message/delivery-status" and part.is_multipart()
+        for block in part.get_payload()
+    ]
+    if not blocks:
+        return None
+    failed: list[str] = []
+    for block in blocks:
+        action = str(block.get("Action", "") or "").strip().lower()
+        status = str(block.get("Status", "") or "").strip()
+        if action != "failed" or status.startswith("4"):
+            continue
+        for name in ("Original-Recipient", "Final-Recipient"):
+            address = str(block.get(name, "") or "").rpartition(";")[2].strip().strip("<>").lower()
+            if "@" in address and address not in failed:
+                failed.append(address)
+    return failed
+
+
 def parse_imap_message(raw: bytes) -> dict:
     """Parse raw RFC822 bytes into plain/html bodies + headers used by sync."""
     msg = BytesParser(policy=_email_policy.default).parsebytes(raw)
@@ -454,4 +511,6 @@ def parse_imap_message(raw: bytes) -> dict:
         "body_html": body_html or "",
         "date": date_dt or datetime.utcnow(),
         "snippet": snippet,
+        "automatic": is_automatic_message(msg),
+        "failed_recipients": failed_recipients(msg),
     }
